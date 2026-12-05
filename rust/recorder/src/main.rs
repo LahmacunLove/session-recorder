@@ -27,7 +27,7 @@ use recorder::io::ws2812::{Mode, Ws2812};
 use ringbuf::traits::Consumer;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, SystemTime};
 use tokio::time::interval;
@@ -43,6 +43,10 @@ const NUM_CHANNELS: u32 = 2;
 const CAPTURE_RING_SECONDS: usize = 5;
 const RING_DRAIN_INTERVAL: Duration = Duration::from_millis(5);
 const RING_POP_CHUNK_SAMPLES: usize = 4096;
+/// Consecutive failed status updates after which a server's client is dropped
+/// and re-attached. One failure is no reason: a status is resent every window
+/// anyway, and dropping the client also cuts its chunk uploads.
+const STATUS_FAILURES_BEFORE_DROP: u32 = 3;
 const RMS_FLOOR_DB: f64 = -180.0;
 const CLIPPING_THRESHOLD: f32 = 32767.0 / 32768.0;
 // How often the discovery task re-checks that every known mDNS service still
@@ -339,10 +343,15 @@ struct SessionRecorder {
     audio_handle: Option<tokio::task::JoinHandle<()>>,
     drain_handle: Option<tokio::task::JoinHandle<()>>,
     sender_handle: Option<tokio::task::JoinHandle<()>>,
+    status_handle: Option<tokio::task::JoinHandle<()>>,
     led_manager_handle: Option<tokio::task::JoinHandle<()>>,
 }
 
 struct ClientInfo {
+    /// Tells this connection apart from a later one to the same server, so
+    /// a task that sent without holding the map lock removes only the
+    /// connection that failed.
+    id: u64,
     client: ChunkSinkClientService,
     last_successful_send: Option<SystemTime>,
     /// The command listener for this server. It lives exactly as long as
@@ -362,7 +371,9 @@ impl Drop for ClientInfo {
 
 impl ClientInfo {
     fn new(client: ChunkSinkClientService) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             client,
             last_successful_send: None,
             command_listener: None,
@@ -436,6 +447,7 @@ impl SessionRecorder {
             audio_handle: None,
             drain_handle: None,
             sender_handle: None,
+            status_handle: None,
             led_manager_handle: None,
         }
     }
@@ -478,6 +490,9 @@ impl SessionRecorder {
             let _ = handle.await;
         }
         if let Some(handle) = self.sender_handle.take() {
+            let _ = handle.await;
+        }
+        if let Some(handle) = self.status_handle.take() {
             let _ = handle.await;
         }
         // Dropping the InputKey stops its worker thread (see InputKey::Drop)
@@ -836,13 +851,23 @@ impl SessionRecorder {
         });
         self.drain_handle = Some(drain_handle);
 
+        // The processing task only hands its latest status over; sending it
+        // (network, client map lock) happens in a task of its own, so a slow
+        // or dead server can never hold up the audio.
+        let (status_tx, status_rx) =
+            tokio::sync::watch::channel(self.recorder_status.lock().await.clone());
+        let status_shutdown = self.shutdown_signal.clone();
+        self.status_handle = Some(tokio::spawn(async move {
+            Self::status_sender_task(status_rx, clients, status_shutdown).await;
+        }));
+
         let led_event_tx = self.led_event_tx.clone();
         let chunk_frames = self.args.chunk_frames;
 
         let handle = tokio::spawn(async move {
             Self::audio_processing_task(
                 samples_rx,
-                clients,
+                status_tx,
                 shutdown,
                 status,
                 detector,
@@ -932,6 +957,88 @@ impl SessionRecorder {
             }
         }
         info!("Chunk sender task stopped");
+    }
+
+    /// Sends the latest RecorderStatus to every connected server. Statuses
+    /// that come in while a send is still running are skipped - only the
+    /// newest one matters. Sends without holding the client map lock (a
+    /// chunk upload holds it for seconds), to all servers at once.
+    async fn status_sender_task(
+        mut status_rx: tokio::sync::watch::Receiver<RecorderStatusInfo>,
+        clients: Arc<tokio::sync::Mutex<HashMap<String, ClientInfo>>>,
+        shutdown: Arc<AtomicBool>,
+    ) {
+        info!("Status sender task started");
+        // Consecutive failures per connection (ClientInfo::id).
+        let mut failures: HashMap<u64, u32> = HashMap::new();
+
+        while !shutdown.load(Ordering::Relaxed) {
+            match tokio::time::timeout(Duration::from_secs(1), status_rx.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => break, // the processing task is gone
+                Err(_) => continue,  // no new status; look at shutdown again
+            }
+            let status_info = status_rx.borrow_and_update().clone();
+
+            let targets: Vec<(String, u64, ChunkSinkClientService)> = clients
+                .lock()
+                .await
+                .iter()
+                .map(|(name, ci)| (name.clone(), ci.id, ci.client.clone()))
+                .collect();
+            failures.retain(|id, _| targets.iter().any(|(_, t, _)| t == id));
+
+            let results = futures_util::future::join_all(targets.into_iter().map(
+                |(name, id, mut client)| {
+                    let status_info = status_info.clone();
+                    async move { (name, id, client.set_recorder_status(status_info).await) }
+                },
+            ))
+            .await;
+
+            let mut to_drop = Vec::new();
+            for (name, id, result) in results {
+                match result {
+                    Ok(_) => {
+                        if let Some(n) = failures.remove(&id) {
+                            info!(
+                                "Status to {} goes through again after {} failure(s)",
+                                name, n
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        let n = failures.entry(id).or_insert(0);
+                        *n += 1;
+                        warn!(
+                            "Failed to send status to {} ({}/{}): {}",
+                            name, n, STATUS_FAILURES_BEFORE_DROP, e
+                        );
+                        if *n >= STATUS_FAILURES_BEFORE_DROP {
+                            to_drop.push((name, id));
+                        }
+                    }
+                }
+            }
+
+            if !to_drop.is_empty() {
+                let mut g = clients.lock().await;
+                for (name, id) in to_drop {
+                    failures.remove(&id);
+                    // Only the connection that failed, not one attached since.
+                    if g.get(&name).is_some_and(|ci| ci.id == id) {
+                        if let Some(mut ci) = g.remove(&name) {
+                            ci.client.disconnect().await;
+                            warn!(
+                                "Removed {} after {} failed status updates in a row",
+                                name, STATUS_FAILURES_BEFORE_DROP
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        info!("Status sender task stopped");
     }
 
     async fn ring_drain_task(
@@ -1170,7 +1277,7 @@ impl SessionRecorder {
     #[allow(clippy::too_many_arguments)]
     async fn audio_processing_task(
         mut samples_rx: tokio::sync::mpsc::Receiver<Vec<f32>>,
-        clients: Arc<tokio::sync::Mutex<HashMap<String, ClientInfo>>>,
+        status_tx: tokio::sync::watch::Sender<RecorderStatusInfo>,
         shutdown: Arc<AtomicBool>,
         status: Arc<tokio::sync::Mutex<RecorderStatusInfo>>,
         detector: DetectorConfig,
@@ -1378,32 +1485,10 @@ impl SessionRecorder {
                     *status.lock().await = status_info.clone();
                 }
 
-                // Fan out RecorderStatus to every connected client this window
-                {
-                    let mut g = clients.lock().await;
-                    let n_clients = g.len();
-                    let mut failed = Vec::new();
-                    for (name, ci) in g.iter_mut() {
-                        if let Err(e) = ci.client.set_recorder_status(status_info.clone()).await {
-                            warn!("Failed to send status to {}: {}", name, e);
-                            failed.push(name.clone());
-                        }
-                    }
-                    for n in failed {
-                        if let Some(mut ci) = g.remove(&n) {
-                            ci.client.disconnect().await;
-                            warn!("Removed failed client during status update: {}", n);
-                        }
-                    }
-                    debug!(
-                        "status sent to {} client(s): signal={:?} rms={:.2}% peak={:.2}% clip={}",
-                        n_clients,
-                        status_info.signal_status,
-                        status_info.rms_percent,
-                        status_info.peak_percent,
-                        status_info.clipping
-                    );
-                }
+                // Hand the status to the status sender task. Never wait for
+                // the network here: while this task waits, the capture ring
+                // fills up and audio is lost.
+                status_tx.send_replace(status_info);
 
                 // If recording, accumulate the window's samples and upload a
                 // chunk every time chunk_samples have piled up.

@@ -118,7 +118,10 @@ pub struct RecorderStatusInfo {
     pub clipping: bool,
 }
 
-/// ChunkSink gRPC client service
+/// ChunkSink gRPC client service. Cloning it is cheap and shares the
+/// connection (a tonic `Channel`), so a clone can send while the original
+/// stays in the client map.
+#[derive(Clone)]
 pub struct ChunkSinkClientService {
     config: ChunkSinkConfig,
     client: Option<ChunkSinkClient<Channel>>,
