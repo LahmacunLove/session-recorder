@@ -944,12 +944,11 @@ func (m *Minio) flushChunks(ctx context.Context, recorderID, sessionID uuid.UUID
 	// If we have samples left for this session, let's push those first
 	objectName := fmt.Sprintf("%s/sessions/%s/chunks/%s", recorderID, sessionID, fmt.Sprintf("%016d", chunk.number))
 
+	// Not padded: this is always the highest-numbered chunk, i.e. the last
+	// part of the ComposeObject in composeChunksIntoRaw, and S3 requires the
+	// 5 MiB minimum only of the parts before the last. Padding it added up to
+	// ~27 s of silence to the end of every recording.
 	if chunk.buffer.Len() > 0 {
-		if chunk.buffer.Len() < minChunkSize {
-			// If the last chunk is smaller than 5MB, we need to pad it with zeros
-			chunk.buffer.Write(make([]byte, minChunkSize-chunk.buffer.Len()))
-		}
-
 		_, err := m.client.PutObject(ctx, bucketName, objectName, chunk.buffer, int64(chunk.buffer.Len()), minio.PutObjectOptions{})
 		if err != nil {
 			return fmt.Errorf("cannot put object: %w", err)
@@ -1887,8 +1886,8 @@ func (m *Minio) closeSessionAsync(ctx context.Context, recorderID, sessionID uui
 //
 //   - on-disk chunks AND a non-empty in-memory buffer: flush the remaining
 //     buffer to a final chunks/<n>, then compose all chunks/<n> into data.raw
-//     and render derived files. The buffer is appended (padded to minChunkSize
-//     so multipart copy accepts it).
+//     and render derived files. The buffer is appended as it is: as the last
+//     part of the compose it may be shorter than minChunkSize.
 //   - on-disk chunks only: skip flush, just compose and render.
 //   - in-memory only (recorder went silent before the buffer ever reached
 //     minChunkSize): upload the buffer directly as data.raw, no padding,
