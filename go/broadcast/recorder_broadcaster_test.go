@@ -32,7 +32,6 @@ func makeRecorder(id, name string, signalStatus cmpb.SignalStatus) *sspb.Recorde
 				RecorderName: name,
 				SignalStatus: signalStatus,
 				RmsPercent:   50.0,
-				Clipping:     false,
 			},
 		},
 	}

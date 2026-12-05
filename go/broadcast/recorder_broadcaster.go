@@ -191,7 +191,6 @@ func (b *RecorderBroadcaster) checkStaleRecorders() {
 						RecorderName: cachedRecorder.RecorderName,
 						SignalStatus: cmpb.SignalStatus_NO_SIGNAL,
 						RmsPercent:   0.0,
-						Clipping:     false,
 					},
 				},
 			}

@@ -114,9 +114,6 @@ fn generate_test_data(recorder_statuses: RecorderStatusMap) {
             // Add some randomness
             let rms_percent = (base_rms + (t * 13.7).sin() * 5.0).max(0.0).min(100.0);
 
-            // Clipping occurs when RMS is very high
-            let clipping = rms_percent > 85.0 && (t * 3.0).sin() > 0.7;
-
             // Occasional signal dropouts
             let signal_status = if signal_present && (t * 0.1).sin() > -0.9 {
                 SignalStatus::Signal as i32
@@ -131,7 +128,6 @@ fn generate_test_data(recorder_statuses: RecorderStatusMap) {
                 recorder_name: name.to_string(),
                 signal_status,
                 rms_percent,
-                clipping,
                 peak_percent: (rms_percent * 1.4).min(100.0),
             };
 

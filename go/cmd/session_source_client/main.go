@@ -236,7 +236,7 @@ func formatRecorderInfo(rec *sspb.Recorder) string {
 	switch info := rec.GetInfo().(type) {
 	case *sspb.Recorder_Status:
 		s := info.Status
-		return fmt.Sprintf("  signal=%s rms=%.2f%% clip=%v", signalStatusName(s.SignalStatus), s.RmsPercent, s.Clipping)
+		return fmt.Sprintf("  signal=%s rms=%.2f%% peak=%.2f%%", signalStatusName(s.SignalStatus), s.RmsPercent, s.PeakPercent)
 	case *sspb.Recorder_Removed:
 		return "  REMOVED"
 	default:

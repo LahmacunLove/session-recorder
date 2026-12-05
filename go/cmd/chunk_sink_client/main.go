@@ -62,7 +62,6 @@ func main() {
 		RecorderName: "Test Recorder 1",
 		SignalStatus: cmpb.SignalStatus_SIGNAL,
 		RmsPercent:   0.5,
-		Clipping:     false,
 	}
 
 	chunks := cspb.Chunks{

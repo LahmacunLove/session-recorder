@@ -48,7 +48,6 @@ const RING_POP_CHUNK_SAMPLES: usize = 4096;
 /// anyway, and dropping the client also cuts its chunk uploads.
 const STATUS_FAILURES_BEFORE_DROP: u32 = 3;
 const RMS_FLOOR_DB: f64 = -180.0;
-const CLIPPING_THRESHOLD: f32 = 32767.0 / 32768.0;
 // How often the discovery task re-checks that every known mDNS service still
 // has a live gRPC client. Catches reconnects after backend restarts when no
 // fresh mDNS event would otherwise wake us up.
@@ -399,7 +398,6 @@ impl SessionRecorder {
             signal_status: SignalStatus::NoSignal,
             rms_percent: 0.0,
             peak_percent: 0.0,
-            clipping: false,
         };
 
         let capacity_bytes = (audio_settings.sample_rate as f64
@@ -1412,20 +1410,19 @@ impl SessionRecorder {
                     20.0 * (rms as f64).log10()
                 };
                 let peak = window.iter().fold(0.0f32, |m, &x| m.max(x.abs()));
-                let clipping = peak >= CLIPPING_THRESHOLD;
 
                 let signal_above = rms_db >= detector.threshold_db;
 
                 debug!(
-                    "window: rms={:.2} dB, signal_above={}, above={}/{}, below={}/{}, recording={}, clipping={}",
+                    "window: rms={:.2} dB, peak={:.3}, signal_above={}, above={}/{}, below={}/{}, recording={}",
                     rms_db,
+                    peak,
                     signal_above,
                     above_count,
                     attack_windows,
                     below_count,
                     release_windows,
-                    recording,
-                    clipping
+                    recording
                 );
 
                 if signal_above {
@@ -1479,7 +1476,6 @@ impl SessionRecorder {
                     },
                     rms_percent: (rms as f64) * 100.0,
                     peak_percent: (peak as f64) * 100.0,
-                    clipping,
                 };
                 {
                     *status.lock().await = status_info.clone();
@@ -1788,14 +1784,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let recording = matches!(status.signal_status, SignalStatus::Signal);
 
         info!(
-            "status: servers={} recording={} rms={:.1}dBFS ({:.1}%) peak={:.1}dBFS ({:.1}%) clipping={} outbox={} chunks ({:.1}s / {:.0}s)",
+            "status: servers={} recording={} rms={:.1}dBFS ({:.1}%) peak={:.1}dBFS ({:.1}%) outbox={} chunks ({:.1}s / {:.0}s)",
             servers,
             if recording { "yes" } else { "no" },
             to_db(status.rms_percent),
             status.rms_percent,
             to_db(status.peak_percent),
             status.peak_percent,
-            if status.clipping { "YES" } else { "no" },
             queued,
             buffered_s,
             capacity_s,

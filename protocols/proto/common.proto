@@ -16,7 +16,10 @@ message RecorderStatus {
 
     SignalStatus signalStatus = 3;
     double rmsPercent = 4;
-    bool clipping = 5;
+    // Field 5 was `bool clipping`. A client that wants to warn about clipping
+    // looks at peakPercent instead (100 = full scale).
+    reserved 5;
+    reserved "clipping";
     // Highest absolute sample of the same window as rmsPercent, in percent of
     // full scale. Recorders older than this field leave it at 0.
     double peakPercent = 6;

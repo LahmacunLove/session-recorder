@@ -114,7 +114,8 @@ impl StatusReaderService {
                 .unwrap_or((None, RmsLevel::new()));
 
             // Update RMS level with new data
-            existing_rms.update(status.rms_percent as f32, status.clipping);
+            // Full-scale peak is clipping (the protocol has no separate flag).
+            existing_rms.update(status.rms_percent as f32, status.peak_percent >= 100.0);
 
             statuses.insert(
                 status.recorder_id.clone(),
@@ -178,7 +179,6 @@ impl StatusReaderService {
                     recorder_name: format!("Recorder {}", chunks.recorder_id),
                     signal_status: 0, // Unknown
                     rms_percent: 0.0,
-                    clipping: false,
                     peak_percent: 0.0,
                 };
 

@@ -31,10 +31,6 @@ export interface RecorderStatus {
      */
     rmsPercent: number;
     /**
-     * @generated from protobuf field: bool clipping = 5
-     */
-    clipping: boolean;
-    /**
      * Highest absolute sample of the same window as rmsPercent, in percent of
      * full scale. Recorders older than this field leave it at 0.
      *
@@ -80,7 +76,6 @@ class RecorderStatus$Type extends MessageType<RecorderStatus> {
             { no: 2, name: "recorderName", kind: "scalar", T: 9 /*ScalarType.STRING*/ },
             { no: 3, name: "signalStatus", kind: "enum", T: () => ["common.SignalStatus", SignalStatus] },
             { no: 4, name: "rmsPercent", kind: "scalar", T: 1 /*ScalarType.DOUBLE*/ },
-            { no: 5, name: "clipping", kind: "scalar", T: 8 /*ScalarType.BOOL*/ },
             { no: 6, name: "peakPercent", kind: "scalar", T: 1 /*ScalarType.DOUBLE*/ }
         ]);
     }
@@ -90,7 +85,6 @@ class RecorderStatus$Type extends MessageType<RecorderStatus> {
         message.recorderName = "";
         message.signalStatus = 0;
         message.rmsPercent = 0;
-        message.clipping = false;
         message.peakPercent = 0;
         if (value !== undefined)
             reflectionMergePartial<RecorderStatus>(this, message, value);
@@ -112,9 +106,6 @@ class RecorderStatus$Type extends MessageType<RecorderStatus> {
                     break;
                 case /* double rmsPercent */ 4:
                     message.rmsPercent = reader.double();
-                    break;
-                case /* bool clipping */ 5:
-                    message.clipping = reader.bool();
                     break;
                 case /* double peakPercent */ 6:
                     message.peakPercent = reader.double();
@@ -143,9 +134,6 @@ class RecorderStatus$Type extends MessageType<RecorderStatus> {
         /* double rmsPercent = 4; */
         if (message.rmsPercent !== 0)
             writer.tag(4, WireType.Bit64).double(message.rmsPercent);
-        /* bool clipping = 5; */
-        if (message.clipping !== false)
-            writer.tag(5, WireType.Varint).bool(message.clipping);
         /* double peakPercent = 6; */
         if (message.peakPercent !== 0)
             writer.tag(6, WireType.Bit64).double(message.peakPercent);

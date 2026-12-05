@@ -346,7 +346,6 @@ func (h *SessionSourceHandler) streamRecorders(ctx context.Context, request *ssp
 						RecorderName: recorder.Name,
 						SignalStatus: cmpb.SignalStatus_UNKNOWN,
 						RmsPercent:   0.0,
-						Clipping:     false,
 					},
 				},
 			}

@@ -43,7 +43,7 @@ The `RecorderStatus` message includes:
 | `recorderName` | string | Display name |
 | `signalStatus` | SignalStatus | NO_SIGNAL or SIGNAL |
 | `rmsPercent` | double | Audio level (0-100%) |
-| `clipping` | bool | True if audio is clipping |
+| `peakPercent` | double | Highest sample of the same window (0-100%, 100 = full scale, i.e. clipping) |
 
 ---
 
