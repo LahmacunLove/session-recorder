@@ -148,8 +148,32 @@ func (m *Minio) makeSureBucketExists(ctx context.Context) error {
 	return nil
 }
 
+// waitForBucket retries makeSureBucketExists until MinIO answers. After a
+// reboot Docker starts all containers at once, ignoring depends_on, so the
+// backend regularly comes up before MinIO accepts connections. It gives up
+// only when ctx is cancelled.
+func (m *Minio) waitForBucket(ctx context.Context) error {
+	delay := time.Second
+	for attempt := 1; ; attempt++ {
+		err := m.makeSureBucketExists(ctx)
+		if err == nil {
+			if attempt > 1 {
+				log.Info().Int("attempt", attempt).Msg("MinIO is reachable")
+			}
+			return nil
+		}
+		log.Warn().Err(err).Int("attempt", attempt).Dur("retry-in", delay).Msg("MinIO not reachable yet, retrying")
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("gave up waiting for MinIO: %w", err)
+		case <-time.After(delay):
+		}
+		delay = min(delay*2, 10*time.Second)
+	}
+}
+
 func (m *Minio) Start(ctx context.Context) error {
-	if err := m.makeSureBucketExists(ctx); err != nil {
+	if err := m.waitForBucket(ctx); err != nil {
 		log.Err(err).Msg("Cannot create bucket")
 
 		return err
