@@ -38,8 +38,14 @@ type minioChunk struct {
 	pushedToMinio bool
 }
 
-// Default session timeout - if no chunks arrive for this duration, the session is automatically closed
-const DefaultSessionTimeout = 30 * time.Second
+// DefaultSessionTimeout is how long a session stays open without a chunk
+// before the storage closes it on its own. It is the fallback for a recorder
+// that vanished; a recorder that goes silent closes its session through its
+// status. It must outlast the recorder's send buffer (--send-buffer-secs,
+// 120 s by default): a recorder that loses the connection keeps recording
+// into that buffer and sends it all once it is back, and a session closed in
+// the meantime drops every chunk that arrives for it afterwards.
+const DefaultSessionTimeout = 3 * time.Minute
 
 // Session timeout check interval
 const sessionTimeoutCheckInterval = 5 * time.Second

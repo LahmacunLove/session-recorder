@@ -78,6 +78,9 @@ func main() {
 	retentionPeriod := flag.Duration("retention-period", utils.GetDurationWithDefault("RETENTION_PERIOD", defaultLifetime), "How long finished, non-kept sessions are retained before deletion (env: RETENTION_PERIOD)")
 	retentionInterval := flag.Duration("retention-interval", utils.GetDurationWithDefault("RETENTION_INTERVAL", defaultRetentionInterval), "How often the retention sweeper runs (env: RETENTION_INTERVAL)")
 
+	sessionTimeout := flag.Duration("session-timeout", utils.GetDurationWithDefault("SESSION_TIMEOUT", storage.DefaultSessionTimeout), "Close a session after this long without a chunk; keep it above the recorder's --send-buffer-secs (env: SESSION_TIMEOUT)")
+	sessionCloseDelay := flag.Duration("session-close-delay", utils.GetDurationWithDefault("SESSION_CLOSE_DELAY", defaultCloseDelay), "How long a session stays open after its recorder went silent, for audio still on its way (env: SESSION_CLOSE_DELAY)")
+
 	levelMeterName := flag.String("level-meter", utils.GetWithDefault("LEVEL_METER", "both"), "Level meter(s) the web interface shows per recorder: both, rms or peak (env: LEVEL_METER)")
 
 	// Storage backend selection.
@@ -138,6 +141,11 @@ func main() {
 
 	logger.Setup()
 
+	if *sessionTimeout <= *sessionCloseDelay {
+		log.Warn().Dur("session-timeout", *sessionTimeout).Dur("session-close-delay", *sessionCloseDelay).
+			Msg("--session-timeout is not longer than --session-close-delay; the timeout will close silent sessions first")
+	}
+
 	log.Info().Msg("Setting up storage server")
 
 	var sessionStorage storage.Storage
@@ -160,6 +168,8 @@ func main() {
 		}
 		sessionStorage = minio
 	}
+
+	sessionStorage.SetSessionTimeout(*sessionTimeout)
 
 	if err := sessionStorage.Start(ctx); err != nil {
 		log.Fatal().Err(err).Msg("Cannot start storage. Giving up")
@@ -191,6 +201,7 @@ func main() {
 	audioBroadcaster := broadcast.NewAudioBroadcaster(10)
 
 	chunkSinkHandler := NewChunkSinkHandler(sessionStorage, recorderBroadcaster)
+	chunkSinkHandler.closeDelay = *sessionCloseDelay
 
 	chunkSinkServer := grpc.NewChunkSinkServer(&grpc.ChunkSinkServerConfig{
 		Name:                     hostname,

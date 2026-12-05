@@ -158,6 +158,11 @@ type Storage interface {
 	// deletion (used by the retention sweeper).
 	SnapshotSessions() []SessionRef
 
+	// SetSessionTimeout sets how long a session stays open without a chunk
+	// before the backend closes it (see DefaultSessionTimeout). Call it
+	// before Start.
+	SetSessionTimeout(timeout time.Duration)
+
 	Start(ctx context.Context) error
 	// Shutdown is called on graceful exit. The backend should flush any
 	// in-flight per-recorder state (e.g. the in-memory chunk buffer) and mark

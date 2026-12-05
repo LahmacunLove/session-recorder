@@ -25,7 +25,11 @@ import (
 // audio, and after a reconnect it can overtake a whole send buffer of it.
 // Closing on the status itself cut that audio off (and, before the storage
 // refused chunks for closed sessions, let it start the session over).
-const defaultCloseDelay = 2 * time.Second
+//
+// One minute leaves room for a slow link or a recorder on another network;
+// a new session from the same recorder ends the wait at once. Settable with
+// --session-close-delay.
+const defaultCloseDelay = time.Minute
 
 type ChunkSinkHandler struct {
 	recorderBroadcaster *broadcast.RecorderBroadcaster
