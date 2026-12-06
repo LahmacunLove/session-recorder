@@ -358,6 +358,9 @@ struct ClientInfo {
     /// stops it, so a re-attach never leaves an old listener running next
     /// to the new one.
     command_listener: Option<tokio::task::AbortHandle>,
+    /// True while the command stream (GetCommands) to this server is open;
+    /// set by the listener, counted in the status line (`commands=`).
+    commands_up: Arc<AtomicBool>,
 }
 
 impl Drop for ClientInfo {
@@ -376,6 +379,7 @@ impl ClientInfo {
             client,
             last_successful_send: None,
             command_listener: None,
+            commands_up: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -1240,6 +1244,7 @@ impl SessionRecorder {
                     let listener_shutdown = shutdown.clone();
                     let listener_name = service_info.instance_name.clone();
                     let cut_tx = cut_tx.clone();
+                    let listener_up = client_info.commands_up.clone();
                     info!(
                         "Spawning command listener for {} → {}",
                         listener_name, listener_url
@@ -1251,6 +1256,7 @@ impl SessionRecorder {
                             listener_recorder,
                             cut_tx,
                             listener_shutdown,
+                            listener_up,
                         )
                         .await;
                     });
@@ -1548,6 +1554,16 @@ impl SessionRecorder {
         self.grpc_clients.lock().await.len()
     }
 
+    /// Servers whose command stream (GetCommands) is open right now.
+    async fn get_command_stream_count(&self) -> usize {
+        self.grpc_clients
+            .lock()
+            .await
+            .values()
+            .filter(|c| c.commands_up.load(Ordering::Relaxed))
+            .count()
+    }
+
     /// (queued chunks, buffered seconds, capacity seconds) of the send outbox.
     async fn outbox_stats(&self) -> (usize, f64, f64) {
         let (chunks, bytes, capacity) = self.outbox.lock().await.stats();
@@ -1631,11 +1647,13 @@ async fn command_listener_task(
     recorder_id: String,
     cut_tx: tokio::sync::mpsc::Sender<CutTrigger>,
     shutdown: Arc<AtomicBool>,
+    up: Arc<AtomicBool>,
 ) {
     let mut pause = COMMAND_RETRY_MIN;
     while !shutdown.load(Ordering::Relaxed) {
         let started = std::time::Instant::now();
-        run_command_stream(&service_name, &url, &recorder_id, &cut_tx, &shutdown).await;
+        run_command_stream(&service_name, &url, &recorder_id, &cut_tx, &shutdown, &up).await;
+        up.store(false, Ordering::Relaxed);
         if shutdown.load(Ordering::Relaxed) {
             break;
         }
@@ -1659,6 +1677,7 @@ async fn run_command_stream(
     recorder_id: &str,
     cut_tx: &tokio::sync::mpsc::Sender<CutTrigger>,
     shutdown: &Arc<AtomicBool>,
+    up: &AtomicBool,
 ) {
     info!(
         "Command listener: connecting to {} at {}",
@@ -1704,6 +1723,7 @@ async fn run_command_stream(
         "Command listener attached to {} as recorder {}",
         service_name, recorder_id
     );
+    up.store(true, Ordering::Relaxed);
 
     while !shutdown.load(Ordering::Relaxed) {
         match tokio::time::timeout(Duration::from_secs(1), stream.message()).await {
@@ -1770,6 +1790,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
         let status = recorder.get_status().await;
         let servers = recorder.get_client_count().await;
+        let commands = recorder.get_command_stream_count().await;
         let (queued, buffered_s, capacity_s) = recorder.outbox_stats().await;
 
         // Linear percent → dBFS (more meaningful for level judgement).
@@ -1784,8 +1805,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         let recording = matches!(status.signal_status, SignalStatus::Signal);
 
         info!(
-            "status: servers={} recording={} rms={:.1}dBFS ({:.1}%) peak={:.1}dBFS ({:.1}%) outbox={} chunks ({:.1}s / {:.0}s)",
+            "status: servers={} commands={} recording={} rms={:.1}dBFS ({:.1}%) peak={:.1}dBFS ({:.1}%) outbox={} chunks ({:.1}s / {:.0}s)",
             servers,
+            commands,
             if recording { "yes" } else { "no" },
             to_db(status.rms_percent),
             status.rms_percent,
