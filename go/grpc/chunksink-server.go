@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog/log"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/metadata"
 )
 
 // Callbacks that can be provided by the caller to react to events.
@@ -118,6 +119,15 @@ func (s *ChunkSinkServer) GetCommands(request *cspb.GetCommandRequest, server cs
 	if err != nil {
 		log.Warn().Str("recorder-id", request.GetRecorderID()).Err(err).Msg("GetCommands: invalid recorder id")
 		return fmt.Errorf("invalid recorder id %q: %w", request.GetRecorderID(), err)
+	}
+
+	// Send the response headers now instead of with the first command, which
+	// may come hours later: clients like the recorder (tonic) only return
+	// from the call once the headers arrive, so until then they cannot tell
+	// an open stream from one still being set up.
+	if err := server.SendHeader(metadata.MD{}); err != nil {
+		log.Warn().Stringer("recorder-id", recorderID).Err(err).Msg("GetCommands: cannot send headers")
+		return err
 	}
 
 	s.mu.Lock()

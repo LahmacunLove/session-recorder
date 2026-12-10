@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	cspb "github.com/pascalhuerst/session-recorder/protocols/go/chunksink"
 	cmpb "github.com/pascalhuerst/session-recorder/protocols/go/common"
+	"google.golang.org/grpc/metadata"
 )
 
 /**
@@ -310,11 +311,17 @@ func TestChunkSinkServer_serverOptions(t *testing.T) {
 // context is cancelled and records what is sent on it.
 type fakeCommandStream struct {
 	cspb.ChunkSink_GetCommandsServer
-	ctx  context.Context
-	sent []*cspb.Command
+	ctx        context.Context
+	sent       []*cspb.Command
+	headerSent bool
 }
 
 func (f *fakeCommandStream) Context() context.Context { return f.ctx }
+
+func (f *fakeCommandStream) SendHeader(metadata.MD) error {
+	f.headerSent = true
+	return nil
+}
 
 func (f *fakeCommandStream) Send(c *cspb.Command) error {
 	f.sent = append(f.sent, c)
@@ -376,5 +383,21 @@ func TestChunkSinkServer_StaleStreamCloseKeepsNewerStream(t *testing.T) {
 	<-newDone
 	if err := s.CutSession(recorderID); err == nil {
 		t.Fatal("CutSession with no stream left should fail")
+	}
+}
+
+// The headers go out when the stream opens, not with the first command:
+// otherwise the recorder (tonic) does not see the stream as open until a
+// command arrives, and its status line shows one command stream too few.
+func TestChunkSinkServer_GetCommandsSendsHeadersOnOpen(t *testing.T) {
+	s := NewChunkSinkServer(&ChunkSinkServerConfig{Name: "test"})
+	stream, cancel, done := openStream(t, s, uuid.New())
+	defer func() { cancel(); <-done }()
+
+	if !stream.headerSent {
+		t.Fatal("GetCommands registered the stream without sending headers")
+	}
+	if len(stream.sent) != 0 {
+		t.Fatalf("got %d commands before any was sent, want 0", len(stream.sent))
 	}
 }
